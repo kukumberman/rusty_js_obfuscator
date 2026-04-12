@@ -1,3 +1,11 @@
+import isNumber from 'https://cdn.jsdelivr.net/npm/is-number@7.0.0/+esm'
+import * as datefns from 'https://cdn.jsdelivr.net/npm/date-fns/+esm'
+import { nanoid } from 'https://cdn.jsdelivr.net/npm/nanoid/nanoid.js'
+
+console.log(isNumber(1))
+console.log(datefns.format(new Date(1776001599844), "'Date is a' yyyy-MM-dd"))
+console.log(nanoid())
+
 console.log(123)
 
 const a = 42

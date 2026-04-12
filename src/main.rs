@@ -8,6 +8,123 @@ use swc_ecma_parser::{Parser, StringInput, Syntax};
 use swc_ecma_visit::{VisitMut, VisitMutWith};
 
 #[derive(Default)]
+struct WrapIntoIIFE {
+    include_params_and_arguments: bool,
+}
+
+impl VisitMut for WrapIntoIIFE {
+    fn visit_mut_module(&mut self, module: &mut Module) {
+        let original_body = std::mem::take(&mut module.body);
+
+        let mut import_stmts: Vec<ImportDecl> = vec![];
+        let mut inner_stmts: Vec<Stmt> = Vec::with_capacity(original_body.len());
+
+        for item in original_body {
+            match item {
+                ModuleItem::Stmt(stmt) => inner_stmts.push(stmt),
+                ModuleItem::ModuleDecl(decl) => match decl {
+                    ModuleDecl::Import(import_decl) => import_stmts.push(import_decl),
+                    other => {
+                        eprintln!("WrapInIIFE visit_mut_module is ignored");
+                        eprintln!("\tFound unsupported statement (see below)");
+                        eprintln!("{:#?}", other);
+                        return;
+                    }
+                },
+            }
+        }
+
+        // todo: handle case
+        /*
+        import { add as sum, sub as minus } from "./math.js";
+        */
+
+        let imports: Vec<&str> = import_stmts
+            .iter()
+            .flat_map(|import_decl| {
+                import_decl
+                    .specifiers
+                    .iter()
+                    .map(|import_specifier| match import_specifier {
+                        ImportSpecifier::Named(named) => return named.local.sym.as_ref(),
+                        ImportSpecifier::Default(default) => return default.local.sym.as_ref(),
+                        ImportSpecifier::Namespace(namespace) => {
+                            return namespace.local.sym.as_ref();
+                        }
+                    })
+            })
+            .collect();
+
+        let mut params: Vec<Param> = vec![];
+        let mut args: Vec<ExprOrSpread> = vec![];
+
+        if self.include_params_and_arguments {
+            params.extend(imports.iter().map(|x| Param {
+                span: DUMMY_SP,
+                decorators: vec![],
+                pat: Pat::Ident(BindingIdent {
+                    id: x.to_string().into(),
+                    type_ann: None,
+                }),
+            }));
+
+            args.extend(imports.iter().map(|x| ExprOrSpread {
+                spread: None,
+                expr: Box::new(Expr::Ident(x.to_string().into())),
+            }));
+        }
+
+        let func_expr = Expr::Fn(FnExpr {
+            ident: None,
+            function: Box::new(Function {
+                params,
+                decorators: vec![],
+                span: DUMMY_SP,
+                ctxt: SyntaxContext::empty(),
+                body: Some(BlockStmt {
+                    span: DUMMY_SP,
+                    ctxt: SyntaxContext::empty(),
+                    stmts: inner_stmts,
+                }),
+                is_generator: false,
+                is_async: false,
+                type_params: None,
+                return_type: None,
+            }),
+        });
+
+        let paren_expr = Expr::Paren(ParenExpr {
+            span: DUMMY_SP,
+            expr: Box::new(func_expr),
+        });
+
+        let call_expr = Expr::Call(CallExpr {
+            span: DUMMY_SP,
+            ctxt: SyntaxContext::empty(),
+            callee: Callee::Expr(Box::new(paren_expr)),
+            args,
+            type_args: None,
+        });
+
+        let capacity = import_stmts.len() + 1;
+        let mut new_body: Vec<ModuleItem> = Vec::with_capacity(capacity);
+
+        new_body.extend(
+            import_stmts
+                .into_iter()
+                .map(|x| ModuleItem::ModuleDecl(ModuleDecl::Import(x))),
+        );
+
+        new_body.push(ModuleItem::Stmt(Stmt::Expr(ExprStmt {
+            span: DUMMY_SP,
+            expr: Box::new(call_expr),
+        })));
+
+        module.body = new_body;
+    }
+}
+
+#[derive(Default)]
 struct ModifyVariableName {
     index: i32,
     mapping: HashMap<Atom, String>,
@@ -237,6 +354,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     module.visit_mut_with(&mut DotNotationToBracketNotation);
     module.visit_mut_with(&mut InjectStringPool::default());
     module.visit_mut_with(&mut ModifyVariableName::default());
+    module.visit_mut_with(&mut WrapIntoIIFE {
+        include_params_and_arguments: true,
+    });
 
     // Codegen
     let mut buffer = Vec::with_capacity(4096);
