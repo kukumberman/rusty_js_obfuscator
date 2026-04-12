@@ -1,4 +1,7 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use json_strip_comments;
+use serde::Deserialize;
+use serde_json;
 use std::{collections::HashMap, env, fs, path::Path};
 use swc_atoms::Atom;
 use swc_common::{DUMMY_SP, FileName, SourceMap, SyntaxContext, sync::Lrc};
@@ -7,9 +10,48 @@ use swc_ecma_codegen::{Config, Emitter, text_writer::JsWriter};
 use swc_ecma_parser::{Parser, StringInput, Syntax};
 use swc_ecma_visit::{VisitMut, VisitMutWith};
 
+#[derive(Debug, Deserialize)]
+struct ObfuscatorConfig {
+    minify: bool,
+    steps: Vec<ObfuscatorStep>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "$type")]
+enum ObfuscatorStep {
+    WrapIntoIIFE { config: ConfigWrapIntoIIFE },
+    ModifyVariableName,
+    ReplaceInlineNumbers,
+    ReplaceInlineStringsWithBase64,
+    DotNotationToBracketNotation,
+    InjectStringPool,
+}
+
+impl ObfuscatorStep {
+    fn to_visitor(&self) -> Box<dyn VisitMut> {
+        match self {
+            ObfuscatorStep::WrapIntoIIFE { config } => Box::new(WrapIntoIIFE {
+                config: config.clone(),
+            }),
+            ObfuscatorStep::ModifyVariableName => Box::new(ModifyVariableName::default()),
+            ObfuscatorStep::ReplaceInlineNumbers => Box::new(ReplaceInlineNumbers),
+            ObfuscatorStep::ReplaceInlineStringsWithBase64 => {
+                Box::new(ReplaceInlineStringsWithBase64)
+            }
+            ObfuscatorStep::DotNotationToBracketNotation => Box::new(DotNotationToBracketNotation),
+            ObfuscatorStep::InjectStringPool => Box::new(InjectStringPool::default()),
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+struct ConfigWrapIntoIIFE {
+    include_params_and_arguments: bool,
+}
+
 #[derive(Default)]
 struct WrapIntoIIFE {
-    include_params_and_arguments: bool,
+    config: ConfigWrapIntoIIFE,
 }
 
 impl VisitMut for WrapIntoIIFE {
@@ -58,7 +100,7 @@ impl VisitMut for WrapIntoIIFE {
         let mut params: Vec<Param> = vec![];
         let mut args: Vec<ExprOrSpread> = vec![];
 
-        if self.include_params_and_arguments {
+        if self.config.include_params_and_arguments {
             params.extend(imports.iter().map(|x| Param {
                 span: DUMMY_SP,
                 decorators: vec![],
@@ -329,16 +371,21 @@ fn build_pool_access(index: i32) -> Expr {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
 
-    if args.len() < 2 {
-        eprintln!("Usage: {} <path_to_js_file>", args[0]);
+    if args.len() < 3 {
+        eprintln!("Usage: {} <path_to_js_file> <path_to_json_config>", args[0]);
         std::process::exit(1);
     }
 
     let input_path = Path::new(&args[1]);
+    let config_path = Path::new(&args[2]);
 
     let filename = input_path.file_name().unwrap();
     let filename_str = filename.to_str().unwrap();
     let source = fs::read_to_string(input_path)?;
+
+    let mut config_source = fs::read_to_string(config_path)?;
+    json_strip_comments::strip(&mut config_source)?;
+    let obfuscator_config: ObfuscatorConfig = serde_json::from_str(&config_source)?;
 
     let file_name = FileName::Real(input_path.into());
     let cm: Lrc<SourceMap> = Default::default();
@@ -349,20 +396,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut module = parser.parse_module().expect("parse_module failed");
 
     // Transform
-    module.visit_mut_with(&mut ReplaceInlineStringsWithBase64);
-    module.visit_mut_with(&mut ReplaceInlineNumbers);
-    module.visit_mut_with(&mut DotNotationToBracketNotation);
-    module.visit_mut_with(&mut InjectStringPool::default());
-    module.visit_mut_with(&mut ModifyVariableName::default());
-    module.visit_mut_with(&mut WrapIntoIIFE {
-        include_params_and_arguments: true,
-    });
+    let mut pipeline: Vec<Box<dyn VisitMut>> = obfuscator_config
+        .steps
+        .iter()
+        .map(|x| x.to_visitor())
+        .collect();
+
+    for visitor in pipeline.iter_mut() {
+        module.visit_mut_with(visitor.as_mut());
+    }
 
     // Codegen
     let mut buffer = Vec::with_capacity(4096);
 
     let mut cfg = Config::default();
-    cfg.minify = false;
+    cfg.minify = obfuscator_config.minify;
 
     let wr = JsWriter::new(cm.clone(), "\n", &mut buffer, None);
 

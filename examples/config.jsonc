@@ -1,0 +1,26 @@
+{
+  "minify": false,
+  "steps": [
+    {
+      "$type": "ReplaceInlineStringsWithBase64"
+    },
+    {
+      "$type": "ReplaceInlineNumbers"
+    },
+    {
+      "$type": "DotNotationToBracketNotation"
+    },
+    {
+      "$type": "InjectStringPool"
+    },
+    {
+      "$type": "ModifyVariableName"
+    },
+    {
+      "$type": "WrapIntoIIFE",
+      "config": {
+        "include_params_and_arguments": true
+      }
+    }
+  ]
+}
