@@ -96,10 +96,8 @@ impl VisitMut for ReplaceInlineStringsWithBase64 {
     }
 }
 
-#[derive(Default)]
-struct DotNotationToBracketNotation {
-    mapping: HashMap<String, i32>,
-}
+/// Transforms expression like `console.log("hello")` to `console["log"]("hello")`
+struct DotNotationToBracketNotation;
 
 impl VisitMut for DotNotationToBracketNotation {
     fn visit_mut_member_expr(&mut self, member: &mut MemberExpr) {
@@ -108,24 +106,26 @@ impl VisitMut for DotNotationToBracketNotation {
         if let MemberProp::Ident(prop_ident) = &member.prop {
             let key: &str = prop_ident.sym.as_ref();
 
-            let len = self.mapping.len() as i32;
-            let index = self.mapping.entry(key.to_string()).or_insert(len);
-
             member.prop = MemberProp::Computed(ComputedPropName {
                 span: DUMMY_SP,
-                // expr: Box::new(Expr::Lit(Lit::Str(key.into()))), // builds expression like `obj["some_key"]`
-                expr: Box::new(build_pool_access(*index)),
+                expr: Box::new(Expr::Lit(Lit::Str(key.into()))),
             });
         }
     }
 }
 
+/// Injects `const STRING_POOL_ARRAY = []` (at the top of the file) that contains all inlined strings.
+/// Replaces all inlined strings with coresponding entry from array.
+/// Example: from `console.log("hello")` to `console.log(STRING_POOL_ARRAY[0])`
+#[derive(Default)]
 struct InjectStringPool {
     mapping: HashMap<String, i32>,
 }
 
 impl VisitMut for InjectStringPool {
     fn visit_mut_module(&mut self, module: &mut Module) {
+        module.visit_mut_children_with(self);
+
         let mut temp: Vec<_> = self.mapping.iter().collect();
         temp.sort_by_key(|kvp| *kvp.1);
         let values: Vec<_> = temp.into_iter().map(|kvp| kvp.0.to_owned()).collect();
@@ -164,8 +164,27 @@ impl VisitMut for InjectStringPool {
         }))));
 
         module.body.insert(0, array_decl);
+    }
 
-        module.visit_mut_children_with(self);
+    fn visit_mut_expr(&mut self, expr: &mut Expr) {
+        expr.visit_mut_children_with(self);
+
+        if let Expr::Lit(Lit::Str(string)) = expr {
+            let bytes = string.value.as_bytes();
+
+            let string_value = match String::from_utf8(bytes.to_vec()) {
+                Ok(string_value) => string_value,
+                Err(_) => {
+                    println!("InjectStringPool visit_mut_expr ignoring failed String::from_utf8");
+                    return;
+                }
+            };
+
+            let len = self.mapping.len() as i32;
+            let index = self.mapping.entry(string_value).or_insert(len);
+
+            *expr = build_pool_access(*index);
+        }
     }
 }
 
@@ -213,15 +232,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut module = parser.parse_module().expect("parse_module failed");
 
     // Transform
-    // todo: determine how to use `DotNotationToBracketNotation` and `InjectStringPool` in single visit
-    let dot_replacer = &mut DotNotationToBracketNotation::default();
-
     module.visit_mut_with(&mut ReplaceInlineStringsWithBase64);
     module.visit_mut_with(&mut ReplaceInlineNumbers);
-    module.visit_mut_with(dot_replacer);
-    module.visit_mut_with(&mut InjectStringPool {
-        mapping: dot_replacer.mapping.clone(),
-    });
+    module.visit_mut_with(&mut DotNotationToBracketNotation);
+    module.visit_mut_with(&mut InjectStringPool::default());
     module.visit_mut_with(&mut ModifyVariableName::default());
 
     // Codegen
