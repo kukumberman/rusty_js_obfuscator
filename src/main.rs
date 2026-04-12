@@ -9,6 +9,7 @@ use swc_ecma_ast::*;
 use swc_ecma_codegen::{Config, Emitter, text_writer::JsWriter};
 use swc_ecma_parser::{Parser, StringInput, Syntax};
 use swc_ecma_visit::{VisitMut, VisitMutWith};
+use wasm_bindgen::prelude::*;
 
 #[derive(Debug, Deserialize)]
 struct ObfuscatorConfig {
@@ -368,6 +369,76 @@ fn build_pool_access(index: i32) -> Expr {
     })
 }
 
+fn process_anonymous_source(
+    source: &str,
+    obfuscator_config: &ObfuscatorConfig,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let file_name = FileName::Anon;
+    let cm: Lrc<SourceMap> = Default::default();
+    let fm = cm.new_source_file(file_name.into(), source.to_string());
+
+    let mut parser = Parser::new(Syntax::default(), StringInput::from(&*fm), None);
+    let mut module = parser.parse_module().expect("parse_module failed");
+
+    let mut pipeline: Vec<Box<dyn VisitMut>> = obfuscator_config
+        .steps
+        .iter()
+        .map(|x| x.to_visitor())
+        .collect();
+
+    for visitor in pipeline.iter_mut() {
+        module.visit_mut_with(visitor.as_mut());
+    }
+
+    let mut buffer = Vec::with_capacity(4096);
+
+    let mut cfg = Config::default();
+    cfg.minify = obfuscator_config.minify;
+
+    let wr = JsWriter::new(cm.clone(), "\n", &mut buffer, None);
+
+    let mut emitter = Emitter {
+        cfg,
+        cm: cm.clone(),
+        comments: None,
+        wr,
+    };
+
+    emitter.emit_module(&module)?;
+
+    let output = String::from_utf8(buffer)?;
+
+    Ok(output)
+}
+
+#[wasm_bindgen]
+extern "C" {
+    fn alert(s: &str);
+
+    #[wasm_bindgen(js_namespace = console)]
+    fn log(s: &str);
+}
+
+#[wasm_bindgen]
+pub fn greet(name: &str) {
+    alert(&format!("Hello, {}!", name));
+}
+
+#[wasm_bindgen]
+pub fn obfuscate_source(source: &str, js_config: JsValue) -> Result<String, JsValue> {
+    let config: ObfuscatorConfig = serde_wasm_bindgen::from_value(js_config)?;
+    match process_anonymous_source(source, &config) {
+        Ok(output) => Ok(output),
+        Err(err) => Err(JsValue::from_str(err.to_string().as_str())),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    log("Hello, world!");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
 
