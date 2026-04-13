@@ -5,8 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Document</title>
   <script type="module">
-    import init, { greet, obfuscate_source } from "./rusty_js_obfuscator.js"
+    import init, { greet, obfuscate_source, get_build_timestamp } from "./rusty_js_obfuscator.js"
     await init()
+    console.log(`%cBUILD_TIMESTAMP:%c ${new Date(+get_build_timestamp() * 1000)}`, "background-color: green; border-radius: 3px; color: white; padding: 1px 5px", "")
     const config = {
       minify: false,
       steps: [

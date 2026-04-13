@@ -433,6 +433,13 @@ pub fn obfuscate_source(source: &str, js_config: JsValue) -> Result<String, JsVa
     }
 }
 
+const BUILD_TIMESTAMP: &str = env!("BUILD_TIMESTAMP");
+
+#[wasm_bindgen]
+pub fn get_build_timestamp() -> String {
+    BUILD_TIMESTAMP.to_string()
+}
+
 #[cfg(target_arch = "wasm32")]
 fn main() {
     log("Hello, world!");
